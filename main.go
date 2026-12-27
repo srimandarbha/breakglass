@@ -47,6 +47,7 @@ type config struct {
 	knownHosts     string
 	kongSecretPath string
 	configFile     string
+	port           string
 }
 
 type kongConfig struct {
@@ -145,34 +146,90 @@ func main() {
 	}
 }
 
+type boolFlag interface {
+	IsBoolFlag() bool
+}
+
+// reorderFlags moves flags that appear after positional arguments ahead of them
+// so Go's stdlib flag package parses `oc breakglass <node> --ticket CHG...` properly.
+func reorderFlags(fs *flag.FlagSet, args []string) []string {
+	var flags, positionals []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			if len(positionals) == 0 {
+				positionals = append(positionals, args[i:]...)
+			} else {
+				positionals = append(positionals, args[i+1:]...)
+			}
+			break
+		}
+		if len(arg) > 1 && strings.HasPrefix(arg, "-") {
+			trimmed := strings.TrimLeft(arg, "-")
+			if name, _, hasEq := strings.Cut(trimmed, "="); hasEq {
+				flags = append(flags, arg)
+				_ = name
+				continue
+			}
+			f := fs.Lookup(trimmed)
+			flags = append(flags, arg)
+			if f != nil {
+				if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+					continue
+				}
+				if i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+			}
+			continue
+		}
+		positionals = append(positionals, arg)
+	}
+	return append(flags, positionals...)
+}
+
+func newFlagSet(cfg *config, showVersion *bool) *flag.FlagSet {
+	fs := flag.NewFlagSet(os.Args[0], flag.ExitOnError)
+	fs.BoolVar(showVersion, "version", false, "Print version and exit")
+
+	fs.StringVar(&cfg.mount, "mount", "ssh-ocp-core", "Vault SSH secrets engine mount path")
+	fs.StringVar(&cfg.role, "role", "breakglass-core", "Vault SSH signing role name")
+	fs.StringVar(&cfg.principal, "principal", "core", "SSH certificate valid principal (user)")
+	fs.StringVar(&cfg.ttl, "ttl", "10m", "Requested certificate TTL (capped by ServiceNow end_date and Vault role max_ttl)")
+	fs.StringVar(&cfg.sourceIP, "source-address", "", "Optional source-address CIDR critical option")
+	fs.StringVar(&cfg.node, "node", "", "OpenShift node name or IP address")
+	fs.StringVar(&cfg.kubeconfig, "kubeconfig", "", "Path to kubeconfig (defaults to KUBECONFIG or ~/.kube/config)")
+	fs.StringVar(&cfg.ticket, "ticket", "", "ServiceNow change ticket ID (e.g., CHG0012345) validated via Kong and embedded in key_id")
+	fs.StringVar(&cfg.ci, "ci", "", "ServiceNow Configuration Item (CI) / cluster name to validate against the CHG")
+	fs.StringVar(&cfg.kongSecretPath, "kong-secret-path", "secret/data/ocp-breakglass/kong", "Vault KV v2 path containing Kong URL and service account credentials")
+	fs.StringVar(&cfg.hostCAMount, "host-ca-mount", "", "Vault SSH secrets engine mount path for Host CA verification (e.g., ssh-ocp-host)")
+	fs.StringVar(&cfg.hostCAFile, "host-ca-file", "", "Optional local file containing the Vault SSH Host CA public key")
+	fs.StringVar(&cfg.knownHosts, "known-hosts", "", "Path to known_hosts file (defaults to ~/.ssh/known_hosts)")
+	fs.StringVar(&cfg.configFile, "config", "", "Path to Vault config file (defaults to ~/.config/oc-vault-ssh/config)")
+	fs.StringVar(&cfg.port, "port", "22", "Target SSH port")
+	return fs
+}
+
 func parseFlags() config {
 	var cfg config
-	showVersion := flag.Bool("version", false, "Print version and exit")
+	var showVersion bool
+	fs := newFlagSet(&cfg, &showVersion)
+	_ = fs.Parse(reorderFlags(fs, os.Args[1:]))
 
-	flag.StringVar(&cfg.mount, "mount", "ssh-ocp-core", "Vault SSH secrets engine mount path")
-	flag.StringVar(&cfg.role, "role", "breakglass-core", "Vault SSH signing role name")
-	flag.StringVar(&cfg.principal, "principal", "core", "SSH certificate valid principal (user)")
-	flag.StringVar(&cfg.ttl, "ttl", "10m", "Requested certificate TTL (capped by ServiceNow end_date and Vault role max_ttl)")
-	flag.StringVar(&cfg.sourceIP, "source-address", "", "Optional source-address CIDR critical option")
-	flag.StringVar(&cfg.node, "node", "", "OpenShift node name or IP address")
-	flag.StringVar(&cfg.kubeconfig, "kubeconfig", "", "Path to kubeconfig (defaults to KUBECONFIG or ~/.kube/config)")
-	flag.StringVar(&cfg.ticket, "ticket", "", "ServiceNow change ticket ID (e.g., CHG0012345) validated via Kong and embedded in key_id")
-	flag.StringVar(&cfg.ci, "ci", "", "ServiceNow Configuration Item (CI) / cluster name to validate against the CHG")
-	flag.StringVar(&cfg.kongSecretPath, "kong-secret-path", "secret/data/ocp-breakglass/kong", "Vault KV v2 path containing Kong URL and service account credentials")
-	flag.StringVar(&cfg.hostCAMount, "host-ca-mount", "", "Vault SSH secrets engine mount path for Host CA verification (e.g., ssh-ocp-host)")
-	flag.StringVar(&cfg.hostCAFile, "host-ca-file", "", "Optional local file containing the Vault SSH Host CA public key")
-	flag.StringVar(&cfg.knownHosts, "known-hosts", "", "Path to known_hosts file (defaults to ~/.ssh/known_hosts)")
-	flag.StringVar(&cfg.configFile, "config", "", "Path to Vault config file (defaults to ~/.config/oc-vault-ssh/config)")
-	flag.Parse()
-
-	if *showVersion {
+	if showVersion {
 		fmt.Printf("oc-breakglass %s\n", version)
 		os.Exit(0)
 	}
 
-	// Allow positional usage: oc breakglass worker-01
-	if cfg.node == "" && flag.NArg() > 0 {
-		cfg.node = flag.Arg(0)
+	// Allow positional usage: oc breakglass worker-01 --ticket CHG...
+	if cfg.node == "" && fs.NArg() > 0 {
+		cfg.node = fs.Arg(0)
+		if fs.NArg() > 1 {
+			log.Fatalf("unexpected extra arguments: %v", fs.Args()[1:])
+		}
+	} else if cfg.node != "" && fs.NArg() > 0 {
+		log.Fatalf("unexpected extra arguments: %v", fs.Args())
 	}
 	if cfg.node == "" {
 		log.Fatal("usage: oc breakglass <node-name-or-ip> [flags]")
@@ -654,7 +711,7 @@ func runNativeSSH(vaultClient *vault.Client, priv ed25519.PrivateKey, cert *ssh.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	addr := net.JoinHostPort(targetHost, "22")
+	addr := net.JoinHostPort(targetHost, cfg.port)
 	fmt.Fprintf(os.Stderr, "Connecting to %s@%s with Vault cert (serial: %d, key_id: %s, ttl: %s)...\n",
 		cfg.principal, addr, cert.Serial, cert.KeyId, cfg.ttl)
 

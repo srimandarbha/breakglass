@@ -257,3 +257,52 @@ func TestReadTokenFile(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "hvs.test-token-123")
 	}
 }
+
+func TestReorderFlags(t *testing.T) {
+	var cfg config
+	var showVersion bool
+	fs := newFlagSet(&cfg, &showVersion)
+
+	args := []string{
+		"crc",
+		"--config", "/home/user/.config/oc-vault-ssh/local.conf",
+		"--ticket", "CHG0010001",
+		"--ci=okd-sno-local",
+		"--version",
+	}
+	reordered := reorderFlags(fs, args)
+	if err := fs.Parse(reordered); err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	if fs.Arg(0) != "crc" {
+		t.Fatalf("positional arg = %q, want %q", fs.Arg(0), "crc")
+	}
+	if cfg.configFile != "/home/user/.config/oc-vault-ssh/local.conf" {
+		t.Fatalf("configFile = %q", cfg.configFile)
+	}
+	if cfg.ticket != "CHG0010001" {
+		t.Fatalf("ticket = %q", cfg.ticket)
+	}
+	if cfg.ci != "okd-sno-local" {
+		t.Fatalf("ci = %q", cfg.ci)
+	}
+	if !showVersion {
+		t.Fatal("expected showVersion to be true")
+	}
+
+	t.Run("stops reordering at double dash", func(t *testing.T) {
+		var c config
+		var sv bool
+		fs2 := newFlagSet(&c, &sv)
+		out := reorderFlags(fs2, []string{"crc", "--", "--ticket", "CHG0010001"})
+		if err := fs2.Parse(out); err != nil {
+			t.Fatalf("unexpected parse error: %v", err)
+		}
+		if c.ticket != "" {
+			t.Fatalf("expected ticket after -- to stay positional, got %q", c.ticket)
+		}
+		if fs2.NArg() != 3 {
+			t.Fatalf("expected 3 positional args, got %v", fs2.Args())
+		}
+	})
+}
