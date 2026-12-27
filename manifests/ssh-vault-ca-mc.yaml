@@ -1,0 +1,62 @@
+# OpenShift MachineConfig manifests configuring Vault SSH User CA trust on master and worker nodes.
+#
+# Before applying:
+#   1. Replace REPLACE_WITH_VAULT_CA_PUBLIC_KEY with the URL-encoded (or base64) output of:
+#        vault read -field=public_key ssh-ocp-core/config/ca
+#      Example using base64:
+#        data:text/plain;charset=utf-8;base64,<base64-encoded-public-key>
+#   2. Pause the target MachineConfigPools before applying via GitOps (see docs/SETUP.md).
+---
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  name: 99-master-ssh-vault-ca
+  labels:
+    machineconfiguration.openshift.io/role: master
+spec:
+  config:
+    ignition:
+      version: 3.2.0
+    storage:
+      files:
+        - path: /etc/ssh/trusted-user-ca-keys.pem
+          mode: 0644
+          overwrite: true
+          contents:
+            source: data:,REPLACE_WITH_VAULT_CA_PUBLIC_KEY%0A
+        - path: /etc/ssh/sshd_config.d/50-vault-ca.conf
+          mode: 0644
+          overwrite: true
+          contents:
+            # Decoded content:
+            #   TrustedUserCAKeys /etc/ssh/trusted-user-ca-keys.pem
+            #   PubkeyAuthentication yes
+            #   LogLevel VERBOSE
+            source: data:,TrustedUserCAKeys%20%2Fetc%2Fssh%2Ftrusted-user-ca-keys.pem%0APubkeyAuthentication%20yes%0ALogLevel%20VERBOSE%0A
+---
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  name: 99-worker-ssh-vault-ca
+  labels:
+    machineconfiguration.openshift.io/role: worker
+spec:
+  config:
+    ignition:
+      version: 3.2.0
+    storage:
+      files:
+        - path: /etc/ssh/trusted-user-ca-keys.pem
+          mode: 0644
+          overwrite: true
+          contents:
+            source: data:,REPLACE_WITH_VAULT_CA_PUBLIC_KEY%0A
+        - path: /etc/ssh/sshd_config.d/50-vault-ca.conf
+          mode: 0644
+          overwrite: true
+          contents:
+            # Decoded content:
+            #   TrustedUserCAKeys /etc/ssh/trusted-user-ca-keys.pem
+            #   PubkeyAuthentication yes
+            #   LogLevel VERBOSE
+            source: data:,TrustedUserCAKeys%20%2Fetc%2Fssh%2Ftrusted-user-ca-keys.pem%0APubkeyAuthentication%20yes%0ALogLevel%20VERBOSE%0A
